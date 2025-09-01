@@ -1,0 +1,1733 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+src/
+  commands/
+    command_result.rs
+    command.rs
+    execute.rs
+    mod.rs
+  scheduler/
+    card_review_scheduler.rs
+    mod.rs
+    sm2.rs
+  store/
+    card_store.rs
+    memory_store.rs
+    mod.rs
+  types/
+    card_state.rs
+    epoch_days.rs
+    mod.rs
+    quality.rs
+    review_input.rs
+  lib.rs
+.gitignore
+Cargo.toml
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="src/commands/command_result.rs">
+use crate::CardState;
+
+/// Result envelope. In a serverless API this would be serialized to JSON.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, PartialEq)]
+pub enum CommandResult {
+    Card(CardState),
+    Cards(Vec<CardState>),
+    Ack,
+    NotFound,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EpochDays, types::CardState};
+
+    fn make_card(id: &str, day: EpochDays) -> CardState {
+        CardState::new(id.into(), day)
+    }
+
+    #[test]
+    fn test_card_variant_equality_and_debug() {
+        let card1 = make_card("a", 1);
+        let card2 = make_card("a", 1);
+        let res1 = CommandResult::Card(card1.clone());
+        let res2 = CommandResult::Card(card2.clone());
+        assert_eq!(res1, res2);
+        let _ = format!("{:?}", res1); // Debug
+    }
+
+    #[test]
+    fn test_cards_variant_equality_and_debug() {
+        let card1 = make_card("a", 1);
+        let card2 = make_card("b", 2);
+        let res1 = CommandResult::Cards(vec![card1.clone(), card2.clone()]);
+        let res2 = CommandResult::Cards(vec![card1, card2]);
+        assert_eq!(res1, res2);
+        let _ = format!("{:?}", res1); // Debug
+    }
+
+    #[test]
+    fn test_ack_variant_equality_and_debug() {
+        let res1 = CommandResult::Ack;
+        let res2 = CommandResult::Ack;
+        assert_eq!(res1, res2);
+        let _ = format!("{:?}", res1); // Debug
+    }
+
+    #[test]
+    fn test_not_found_variant_equality_and_debug() {
+        let res1 = CommandResult::NotFound;
+        let res2 = CommandResult::NotFound;
+        assert_eq!(res1, res2);
+        let _ = format!("{:?}", res1); // Debug
+    }
+
+    #[test]
+    fn test_variant_inequality() {
+        let card = make_card("x", 42);
+        assert_ne!(CommandResult::Ack, CommandResult::NotFound);
+        assert_ne!(CommandResult::Card(card.clone()), CommandResult::Ack);
+        assert_ne!(
+            CommandResult::Cards(vec![card.clone()]),
+            CommandResult::Card(card)
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_card_variant_unwrap_none_should_panic() {
+        let opt: Option<CommandResult> = None;
+        let _ = opt.unwrap();
+    }
+
+    #[test]
+    fn test_card_variant_none_and_result_err() {
+        let opt: Option<CommandResult> = None;
+        assert!(opt.is_none());
+        let res: Result<CommandResult, &str> = Err("fail");
+        assert!(res.is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_cards_variant_empty_index_panic() {
+        let empty: Vec<CommandResult> = vec![];
+        let _ = empty[0]; // should panic
+    }
+}
+</file>
+
+<file path="src/commands/command.rs">
+use crate::{EpochDays, types::CardState};
+
+/// Commands the UI/backend can invoke; stable across scheduler swaps.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Command {
+    /// Record a review outcome and compute the next due date.
+    Review {
+        id: String,
+        quality: u8,
+        today_day: EpochDays,
+    },
+    /// Force a new interval (admin tool or catching up after travel). Sets due to today+interval.
+    Reschedule {
+        id: String,
+        new_interval_days: EpochDays,
+        today_day: EpochDays,
+    },
+    /// Suspend (hide from scheduling).
+    Suspend { id: String },
+    /// Unsuspend (show again).
+    Unsuspend { id: String },
+    /// Upsert seed state for a new card (or overwrite existing).
+    Upsert { state: CardState },
+    /// List cards due today or earlier.
+    ListDue { today_day: EpochDays },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EpochDays, types::CardState};
+
+    fn make_card(id: &str, day: EpochDays) -> CardState {
+        CardState::new(id.into(), day)
+    }
+
+    #[test]
+    fn test_review_variant_fields() {
+        let cmd = Command::Review {
+            id: "abc".into(),
+            quality: 4,
+            today_day: 42,
+        };
+        match cmd {
+            Command::Review {
+                id,
+                quality,
+                today_day,
+            } => {
+                assert_eq!(id, "abc");
+                assert_eq!(quality, 4);
+                assert_eq!(today_day, 42);
+            }
+            _ => panic!("Expected Review variant"),
+        }
+    }
+
+    #[test]
+    fn test_reschedule_variant_fields() {
+        let cmd = Command::Reschedule {
+            id: "xyz".into(),
+            new_interval_days: 7,
+            today_day: 100,
+        };
+        match cmd {
+            Command::Reschedule {
+                id,
+                new_interval_days,
+                today_day,
+            } => {
+                assert_eq!(id, "xyz");
+                assert_eq!(new_interval_days, 7);
+                assert_eq!(today_day, 100);
+            }
+            _ => panic!("Expected Reschedule variant"),
+        }
+    }
+
+    #[test]
+    fn test_suspend_unsuspend_variants() {
+        let cmd = Command::Suspend { id: "foo".into() };
+        match cmd {
+            Command::Suspend { id } => assert_eq!(id, "foo"),
+            _ => panic!("Expected Suspend variant"),
+        }
+        let cmd = Command::Unsuspend { id: "bar".into() };
+        match cmd {
+            Command::Unsuspend { id } => assert_eq!(id, "bar"),
+            _ => panic!("Expected Unsuspend variant"),
+        }
+    }
+
+    #[test]
+    fn test_upsert_variant_fields() {
+        let card = make_card("card1", 123);
+        let cmd = Command::Upsert {
+            state: card.clone(),
+        };
+        match cmd {
+            Command::Upsert { state } => assert_eq!(state, card),
+            _ => panic!("Expected Upsert variant"),
+        }
+    }
+
+    #[test]
+    fn test_list_due_variant_fields() {
+        let cmd = Command::ListDue { today_day: 555 };
+        match cmd {
+            Command::ListDue { today_day } => assert_eq!(today_day, 555),
+            _ => panic!("Expected ListDue variant"),
+        }
+    }
+
+    #[test]
+    fn test_variant_inequality() {
+        let card = make_card("x", 42);
+        let cmd1 = Command::Suspend { id: "a".into() };
+        let cmd2 = Command::Unsuspend { id: "a".into() };
+        let cmd3 = Command::Upsert {
+            state: card.clone(),
+        };
+        let cmd4 = Command::ListDue { today_day: 1 };
+        assert!(!matches!(cmd1, Command::Unsuspend { .. }));
+        assert!(!matches!(cmd2, Command::Suspend { .. }));
+        assert!(!matches!(cmd3, Command::ListDue { .. }));
+        assert!(!matches!(cmd4, Command::Upsert { .. }));
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_upsert_variant_unwrap_none_should_panic() {
+        let opt: Option<Command> = None;
+        let _ = opt.unwrap();
+    }
+
+    #[test]
+    fn test_upsert_variant_none_and_result_err() {
+        let opt: Option<Command> = None;
+        assert!(opt.is_none());
+        let res: Result<Command, &str> = Err("fail");
+        assert!(res.is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_list_due_variant_empty_index_panic() {
+        let empty: Vec<Command> = vec![];
+        let _ = empty[0]; // should panic
+    }
+}
+</file>
+
+<file path="src/commands/execute.rs">
+use super::{Command, CommandResult};
+use crate::CardReviewScheduler;
+use crate::CardStore;
+use crate::EpochDays;
+
+/// Execute a command with the chosen scheduler and card store.
+pub fn execute<S: CardReviewScheduler, C: CardStore>(
+    sched: &S,
+    store: &mut C,
+    cmd: Command,
+) -> CommandResult {
+    match cmd {
+        Command::Upsert { state } => handle_upsert_command(store, state),
+        Command::Suspend { id } => handle_suspend_command(store, id),
+        Command::Unsuspend { id } => handle_unsuspend_command(store, id),
+        Command::Reschedule {
+            id,
+            new_interval_days,
+            today_day,
+        } => handle_reschedule_command(store, id, new_interval_days, today_day),
+        Command::Review {
+            id,
+            quality,
+            today_day,
+        } => handle_review_command(sched, store, id, quality, today_day),
+        Command::ListDue { today_day } => handle_list_due_command(store, today_day),
+    }
+}
+
+fn handle_list_due_command<C: CardStore>(store: &mut C, today_day: EpochDays) -> CommandResult {
+    let v = store.all_due(today_day);
+    CommandResult::Cards(v)
+}
+
+fn handle_review_command<S: CardReviewScheduler, C: CardStore>(
+    sched: &S,
+    store: &mut C,
+    id: String,
+    quality: u8,
+    today_day: EpochDays,
+) -> CommandResult {
+    if let Some(c) = store.get(&id) {
+        let next = sched.review(&c, quality, today_day);
+        store.upsert(next.clone());
+        CommandResult::Card(next)
+    } else {
+        CommandResult::NotFound
+    }
+}
+
+fn handle_reschedule_command<C: CardStore>(
+    store: &mut C,
+    id: String,
+    new_interval_days: EpochDays,
+    today_day: EpochDays,
+) -> CommandResult {
+    if let Some(mut c) = store.get(&id) {
+        c.interval_days = new_interval_days.max(1);
+        c.due_day = today_day + c.interval_days;
+        store.upsert(c.clone());
+        CommandResult::Card(c)
+    } else {
+        CommandResult::NotFound
+    }
+}
+
+fn handle_unsuspend_command<C: CardStore>(store: &mut C, id: String) -> CommandResult {
+    if let Some(mut c) = store.get(&id) {
+        c.suspended = false;
+        store.upsert(c);
+        CommandResult::Ack
+    } else {
+        CommandResult::NotFound
+    }
+}
+
+fn handle_suspend_command<C: CardStore>(store: &mut C, id: String) -> CommandResult {
+    if let Some(mut c) = store.get(&id) {
+        c.suspended = true;
+        store.upsert(c);
+        CommandResult::Ack
+    } else {
+        CommandResult::NotFound
+    }
+}
+
+fn handle_upsert_command<C: CardStore>(store: &mut C, state: crate::CardState) -> CommandResult {
+    store.upsert(state);
+    CommandResult::Ack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::CardState;
+    // ...existing code...
+    use crate::commands::{Command, CommandResult};
+    use crate::scheduler::sm2::{Sm2Config, Sm2Scheduler};
+    use crate::store::MemoryStore;
+
+    fn make_card(id: &str, today: EpochDays) -> CardState {
+        CardState::new(id.into(), today)
+    }
+
+    #[test]
+    fn test_upsert_and_get_card() {
+        let mut store = MemoryStore::new();
+        let card = make_card("c1", 100);
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Upsert {
+                state: card.clone(),
+            },
+        );
+        assert_eq!(res, CommandResult::Ack);
+        assert_eq!(store.get("c1"), Some(card));
+    }
+
+    #[test]
+    fn test_suspend_and_unsuspend_card() {
+        let mut store = MemoryStore::new();
+        let card = make_card("c2", 200);
+        store.upsert(card.clone());
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Suspend { id: "c2".into() },
+        );
+        assert_eq!(res, CommandResult::Ack);
+        assert!(store.get("c2").unwrap().suspended);
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Unsuspend { id: "c2".into() },
+        );
+        assert_eq!(res, CommandResult::Ack);
+        assert!(!store.get("c2").unwrap().suspended);
+    }
+
+    #[test]
+    fn test_suspend_unsuspend_not_found() {
+        let mut store = MemoryStore::new();
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Suspend {
+                id: "missing".into(),
+            },
+        );
+        assert_eq!(res, CommandResult::NotFound);
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Unsuspend {
+                id: "missing".into(),
+            },
+        );
+        assert_eq!(res, CommandResult::NotFound);
+    }
+
+    #[test]
+    fn test_reschedule_command_found_and_not_found() {
+        let mut store = MemoryStore::new();
+        let card = make_card("c3", 300);
+        store.upsert(card.clone());
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Reschedule {
+                id: "c3".into(),
+                new_interval_days: 5,
+                today_day: 400,
+            },
+        );
+        match res {
+            CommandResult::Card(c) => {
+                assert_eq!(c.interval_days, 5);
+                assert_eq!(c.due_day, 405);
+            }
+            _ => panic!("Expected Card result"),
+        }
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Reschedule {
+                id: "missing".into(),
+                new_interval_days: 5,
+                today_day: 400,
+            },
+        );
+        assert_eq!(res, CommandResult::NotFound);
+    }
+
+    #[test]
+    fn test_review_command_found_and_not_found() {
+        let mut store = MemoryStore::new();
+        let card = make_card("c4", 500);
+        store.upsert(card.clone());
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Review {
+                id: "c4".into(),
+                quality: 4,
+                today_day: 500,
+            },
+        );
+        match res {
+            CommandResult::Card(c) => {
+                assert_eq!(c.reps, 1);
+                assert_eq!(c.due_day, 501);
+            }
+            _ => panic!("Expected Card result"),
+        }
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Review {
+                id: "missing".into(),
+                quality: 4,
+                today_day: 500,
+            },
+        );
+        assert_eq!(res, CommandResult::NotFound);
+    }
+
+    #[test]
+    fn test_list_due_command() {
+        let mut store = MemoryStore::new();
+        let card1 = make_card("c5", 600);
+        let mut card2 = make_card("c6", 601);
+        card2.due_day = 599;
+        store.upsert(card1.clone());
+        store.upsert(card2.clone());
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::ListDue { today_day: 600 },
+        );
+        match res {
+            CommandResult::Cards(v) => {
+                assert!(v.iter().any(|c| c.id == "c5"));
+                assert!(v.iter().any(|c| c.id == "c6"));
+            }
+            _ => panic!("Expected Cards result"),
+        }
+    }
+
+    #[test]
+    fn test_upsert_command_ack() {
+        let mut store = MemoryStore::new();
+        let card = make_card("c7", 700);
+        let res = execute(
+            &Sm2Scheduler::new(Sm2Config::default()),
+            &mut store,
+            Command::Upsert { state: card },
+        );
+        assert_eq!(res, CommandResult::Ack);
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_review_command_missing_card_unwrap_should_panic() {
+        struct DummySched;
+        impl CardReviewScheduler for DummySched {
+            fn review(&self, _state: &CardState, _quality: u8, _today_day: EpochDays) -> CardState {
+                CardState::new("dummy".into(), 0)
+            }
+            fn name(&self) -> &'static str {
+                "Dummy"
+            }
+        }
+        let mut store = crate::store::memory_store::MemoryStore::new();
+        let sched = DummySched;
+        let res = super::execute(
+            &sched,
+            &mut store,
+            super::Command::Review {
+                id: "missing".into(),
+                quality: 1,
+                today_day: 0,
+            },
+        );
+        if let super::CommandResult::Card(_) = res {
+            panic!("Should not return Card for missing id");
+        }
+        let opt: Option<super::CommandResult> = None;
+        let _ = opt.unwrap();
+    }
+
+    #[test]
+    fn test_review_command_none_and_result_err() {
+        let opt: Option<super::CommandResult> = None;
+        assert!(opt.is_none());
+        let res: Result<super::CommandResult, &str> = Err("fail");
+        assert!(res.is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_list_due_command_empty_index_panic() {
+        let empty: Vec<super::CommandResult> = vec![];
+        let _ = empty[0]; // should panic
+    }
+}
+</file>
+
+<file path="src/commands/mod.rs">
+//! Application use-cases expressed as commands.
+pub mod command;
+pub mod command_result;
+pub mod execute;
+
+pub use command::Command;
+pub use command_result::CommandResult;
+pub use execute::execute;
+</file>
+
+<file path="src/scheduler/card_review_scheduler.rs">
+use crate::{CardState, EpochDays, Quality};
+
+/// Boundary for pluggable scheduling policies (DIP; code to interfaces).
+pub trait CardReviewScheduler {
+    /// Given a card's current state, the quality of the review (0..=5),
+    fn review(&self, state: &CardState, quality: u8, today_day: EpochDays) -> CardState;
+
+    /// Human-readable name of the policy (for telemetry).
+    fn name(&self) -> &'static str;
+
+    /// Helper to coerce raw UI quality values.
+    fn review_quality(&self, state: &CardState, q: Quality, today_day: EpochDays) -> CardState {
+        self.review(state, q.as_u8(), today_day)
+    }
+
+    /// Alias for review_quality
+    fn review_q(&self, state: &CardState, q: Quality, today_day: EpochDays) -> CardState {
+        self.review_quality(state, q, today_day)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CardState, Quality};
+
+    struct MockScheduler;
+    impl CardReviewScheduler for MockScheduler {
+        fn review(&self, state: &CardState, quality: u8, today_day: EpochDays) -> CardState {
+            let mut next = state.clone();
+            next.reps = quality as u32;
+            next.due_day = today_day + (1 as EpochDays);
+            next
+        }
+        fn name(&self) -> &'static str {
+            "Mock"
+        }
+    }
+
+    #[test]
+    fn test_review_method_changes_state() {
+        let sched = MockScheduler;
+        let card = CardState::new("id1".into(), 100);
+        let result = sched.review(&card, 3, 100);
+        assert_eq!(result.reps, 3);
+        assert_eq!(result.due_day, 101);
+        // original card unchanged
+        assert_eq!(card.reps, 0);
+    }
+
+    #[test]
+    fn test_name_method() {
+        let sched = MockScheduler;
+        assert_eq!(sched.name(), "Mock");
+    }
+
+    #[test]
+    fn test_review_q_helper() {
+        let sched = MockScheduler;
+        let card = CardState::new("id2".into(), 200);
+        let result = sched.review_quality(&card, Quality::Q5, 200);
+        assert_eq!(result.reps, 5);
+        assert_eq!(result.due_day, 201);
+    }
+
+    #[test]
+    fn test_review_with_edge_quality_values() {
+        let sched = MockScheduler;
+        let card = CardState::new("id3".into(), 300);
+        let result_low = sched.review(&card, 0, 300);
+        let result_high = sched.review(&card, 255, 300);
+        assert_eq!(result_low.reps, 0);
+        assert_eq!(result_high.reps, 255);
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_review_missing_card_unwrap_should_panic() {
+        struct DummySched;
+        impl CardReviewScheduler for DummySched {
+            fn review(&self, _state: &CardState, _quality: u8, _today_day: EpochDays) -> CardState {
+                CardState::new("dummy".into(), 0)
+            }
+            fn name(&self) -> &'static str {
+                "Dummy"
+            }
+        }
+        let _card = CardState::new("id".into(), 0);
+        let _sched = DummySched;
+        let opt: Option<CardState> = None;
+        let _ = opt.unwrap();
+    }
+
+    #[test]
+    fn test_review_none_and_result_err() {
+        let opt: Option<CardState> = None;
+        assert!(opt.is_none());
+        let res: Result<CardState, &str> = Err("fail");
+        assert!(res.is_err());
+    }
+}
+</file>
+
+<file path="src/scheduler/mod.rs">
+pub mod card_review_scheduler;
+pub mod sm2;
+
+pub use card_review_scheduler::CardReviewScheduler;
+pub use sm2::{Sm2Config, Sm2Scheduler};
+</file>
+
+<file path="src/scheduler/sm2.rs">
+//! SM-2 scheduler implementation.
+use super::card_review_scheduler::CardReviewScheduler;
+use crate::{CardState, EpochDays, Quality};
+
+/// Default minimum ease factor for SM-2.
+pub const DEFAULT_MIN_EASE_FACTOR: f64 = 1.3;
+
+/// Default first interval for SM-2.
+pub const DEFAULT_FIRST_INTERVAL: u32 = 1;
+
+/// Default second interval for SM-2.
+pub const DEFAULT_SECOND_INTERVAL: u32 = 6;
+
+/// Default lapse interval for SM-2.
+pub const DEFAULT_LAPSE_INTERVAL: u32 = 1;
+
+/// Default reset repetitions on lapse for SM-2.
+pub const DEFAULT_RESET_REPS_ON_LAPSE: bool = true;
+
+/// Configuration for SM-2.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug)]
+pub struct Sm2Config {
+    /// Minimum ease factor allowed by SM-2 (recommended 1.3)
+    pub min_ease_factor: f64,
+    /// The first successful interval in days (commonly 1)
+    pub first_interval: u32,
+    /// The second successful interval in days (commonly 6)
+    pub second_interval: u32,
+    /// The interval for lapsed cards (default 1)
+    pub lapse_interval: u32,
+    /// Whether to reset repetitions on lapse (default true)
+    pub reset_reps_on_lapse: bool,
+}
+
+impl Default for Sm2Config {
+    fn default() -> Self {
+        Self {
+            min_ease_factor: DEFAULT_MIN_EASE_FACTOR,
+            first_interval: DEFAULT_FIRST_INTERVAL,
+            second_interval: DEFAULT_SECOND_INTERVAL,
+            lapse_interval: DEFAULT_LAPSE_INTERVAL,
+            reset_reps_on_lapse: DEFAULT_RESET_REPS_ON_LAPSE,
+        }
+    }
+}
+
+/// Concrete SM-2 scheduler.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Sm2Scheduler {
+    cfg: Sm2Config,
+}
+
+impl Sm2Scheduler {
+    pub fn new(cfg: Sm2Config) -> Self {
+        Self { cfg }
+    }
+
+    /// SuperMemo ease factor update.
+    /// EF' = EF + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
+    fn update_ease(&self, ef: f64, q: Quality) -> f64 {
+        let dq = (5 - q.as_u8()) as f64;
+        let mut new_ef = ef + (0.1 - dq * (0.08 + dq * 0.02));
+        if new_ef < self.cfg.min_ease_factor {
+            new_ef = self.cfg.min_ease_factor;
+        }
+        new_ef
+    }
+}
+
+impl CardReviewScheduler for Sm2Scheduler {
+    fn review(&self, state: &CardState, quality: u8, today_day: EpochDays) -> CardState {
+        let q = Quality::from_u8_clamped(quality);
+        let mut next = state.clone();
+        // Update ease first (SM-2 derives EF from the response quality)
+        next.ease_factor = self.update_ease(state.ease_factor, q);
+
+        if q.is_lapsed() {
+            next.reps = if self.cfg.reset_reps_on_lapse {
+                0
+            } else {
+                state.reps
+            };
+            next.lapses += 1;
+            next.interval_days = self.cfg.lapse_interval.max(1);
+            next.due_day = today_day + next.interval_days;
+            return next;
+        }
+
+        // Successful recall
+        match state.reps {
+            0 => {
+                next.reps = 1;
+                next.interval_days = self.cfg.first_interval;
+            }
+            1 => {
+                next.reps = 2;
+                next.interval_days = self.cfg.second_interval;
+            }
+            _ => {
+                next.reps = state.reps + 1;
+                let raw = (state.interval_days as f64) * next.ease_factor;
+                next.interval_days = raw.round().max(1.0) as u32;
+            }
+        }
+        next.due_day = today_day + next.interval_days;
+        next
+    }
+
+    fn name(&self) -> &'static str {
+        "SM-2"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{CardState, Quality};
+
+    fn default_card(today: EpochDays) -> CardState {
+        CardState::new("test_card".into(), today)
+    }
+
+    fn make_default_scheduler() -> Sm2Scheduler {
+        Sm2Scheduler::new(Sm2Config::default())
+    }
+
+    #[test]
+    fn test_default_scheduler_has_expected_attribute_values() {
+        let sched = make_default_scheduler();
+        assert_eq!(sched.cfg.min_ease_factor, DEFAULT_MIN_EASE_FACTOR);
+        assert_eq!(sched.cfg.first_interval, DEFAULT_FIRST_INTERVAL);
+        assert_eq!(sched.cfg.second_interval, DEFAULT_SECOND_INTERVAL);
+    }
+
+    #[test]
+    fn test_update_ease_factor_regular_and_minimum() {
+        let cfg = Sm2Config {
+            min_ease_factor: 1.5,
+            ..Default::default()
+        };
+        let sched = Sm2Scheduler::new(cfg);
+        // High quality should increase EF
+        let ef = sched.update_ease(2.5, Quality::Q5);
+        assert!(ef > 2.5);
+        // Low quality should decrease EF, but not below min_ease_factor
+        let ef_low = sched.update_ease(2.0, Quality::Q0);
+        assert_eq!(ef_low, cfg.min_ease_factor);
+    }
+
+    #[test]
+    fn test_lapse_resets_reps_and_sets_interval_one() {
+        let sched = make_default_scheduler();
+        let today = 1000;
+        let mut card = default_card(today);
+        card.reps = 3;
+        card.lapses = 1;
+        card.interval_days = 10;
+        card.ease_factor = 2.5;
+        let result = sched.review(&card, 2, today);
+        assert_eq!(result.reps, 0);
+        assert_eq!(result.lapses, 2);
+        assert_eq!(result.interval_days, 1);
+        assert_eq!(result.due_day, today + 1);
+        assert!(result.ease_factor < card.ease_factor);
+    }
+
+    #[test]
+    fn test_first_successful_recall() {
+        let sched = make_default_scheduler();
+        let today = 2000;
+        let card = default_card(today);
+        let result = sched.review(&card, 4, today);
+        assert_eq!(result.reps, 1);
+        assert_eq!(result.interval_days, sched.cfg.first_interval);
+        assert_eq!(result.due_day, today + sched.cfg.first_interval);
+    }
+
+    #[test]
+    fn test_second_successful_recall() {
+        let sched = make_default_scheduler();
+        let today = 3000;
+        let mut card = default_card(today);
+        card.reps = 1;
+        card.interval_days = sched.cfg.first_interval;
+        let result = sched.review(&card, 5, today);
+        assert_eq!(result.reps, 2);
+        assert_eq!(result.interval_days, sched.cfg.second_interval);
+        assert_eq!(result.due_day, today + sched.cfg.second_interval);
+    }
+
+    #[test]
+    fn test_subsequent_successful_recall_interval_and_ease() {
+        let sched = make_default_scheduler();
+        let today = 4000;
+        let mut card = default_card(today);
+        card.reps = 2;
+        card.interval_days = 6;
+        card.ease_factor = 2.0;
+        let result = sched.review(&card, 4, today);
+        assert_eq!(result.reps, 3);
+        // interval_days should be rounded and at least 1
+        assert_eq!(
+            result.interval_days,
+            (6.0 * result.ease_factor).round().max(1.0) as u32
+        );
+        assert_eq!(result.due_day, today + result.interval_days);
+    }
+
+    #[test]
+    fn test_quality_clamping_and_edge_cases() {
+        let sched = make_default_scheduler();
+        let today = 5000;
+        let card = default_card(today);
+        // Quality below 0 should clamp to Q0 (lapse)
+        let result = sched.review(&card, 255, today); // clamps to Q5
+        assert_eq!(result.reps, 1);
+        let result = sched.review(&card, 0, today); // clamps to Q0
+        assert_eq!(result.reps, 0);
+        // Quality above 5 should clamp to Q5
+        let result = sched.review(&card, 10, today);
+        assert_eq!(result.reps, 1);
+    }
+
+    #[test]
+    fn test_name() {
+        let sched = make_default_scheduler();
+        assert_eq!(sched.name(), "SM-2");
+    }
+
+    #[test]
+    fn ef_clamps_and_intervals_progress() {
+        let cfg = Sm2Config {
+            min_ease_factor: 1.3,
+            first_interval: 1,
+            second_interval: 6,
+            lapse_interval: 1,
+            reset_reps_on_lapse: true,
+        };
+        let sched = Sm2Scheduler::new(cfg);
+        let today = 20_000;
+        let c0 = CardState::new("x".into(), today);
+
+        // Fail hard to drive EF down:
+        let c1 = sched.review(&c0, 0, today);
+        assert!(c1.ease_factor >= cfg.min_ease_factor);
+        assert_eq!(c1.interval_days, cfg.lapse_interval);
+
+        // Two successes should hit first & second intervals exactly:
+        let c2 = sched.review(&c1, 4, today + cfg.lapse_interval);
+        assert_eq!(c2.interval_days, cfg.first_interval);
+        let c3 = sched.review(&c2, 4, c2.due_day);
+        assert_eq!(c3.interval_days, cfg.second_interval);
+    }
+}
+</file>
+
+<file path="src/store/card_store.rs">
+use crate::{CardState, EpochDays};
+
+/// Abstraction over persistence layer for card states.
+pub trait CardStore {
+    fn get(&self, id: &str) -> Option<CardState>;
+    fn upsert(&mut self, card: CardState);
+    fn all_due(&self, today_day: EpochDays) -> Vec<CardState>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CardState;
+    use std::collections::HashMap;
+
+    struct MockStorer {
+        map: HashMap<String, CardState>,
+    }
+
+    impl MockStorer {
+        fn new() -> Self {
+            Self {
+                map: HashMap::new(),
+            }
+        }
+    }
+
+    impl CardStore for MockStorer {
+        fn get(&self, id: &str) -> Option<CardState> {
+            self.map.get(id).cloned()
+        }
+        fn upsert(&mut self, card: CardState) {
+            self.map.insert(card.id.clone(), card);
+        }
+        fn all_due(&self, today_day: EpochDays) -> Vec<CardState> {
+            self.map
+                .values()
+                .filter(|c| c.due_day <= today_day)
+                .cloned()
+                .collect()
+        }
+    }
+
+    fn make_card(id: &str, due_day: EpochDays) -> CardState {
+        CardState::new(id.into(), due_day)
+    }
+
+    #[test]
+    fn test_upsert_and_get() {
+        let mut store = MockStorer::new();
+        let card = make_card("a", 10);
+        store.upsert(card.clone());
+        assert_eq!(store.get("a"), Some(card));
+        assert_eq!(store.get("missing"), None);
+    }
+
+    #[test]
+    fn test_all_due_returns_due_cards() {
+        let mut store = MockStorer::new();
+        let card1 = make_card("a", 5);
+        let card2 = make_card("b", 10);
+        let card3 = make_card("c", 15);
+        store.upsert(card1.clone());
+        store.upsert(card2.clone());
+        store.upsert(card3.clone());
+        let due = store.all_due(10);
+        let ids: Vec<_> = due.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.contains(&"a"));
+        assert!(ids.contains(&"b"));
+        assert!(!ids.contains(&"c"));
+    }
+
+    #[test]
+    fn test_upsert_overwrites_existing() {
+        let mut store = MockStorer::new();
+        let mut card = make_card("x", 1);
+        store.upsert(card.clone());
+        card.due_day = 99;
+        store.upsert(card.clone());
+        assert_eq!(store.get("x").unwrap().due_day, 99);
+    }
+
+    #[test]
+    fn test_all_due_empty() {
+        let store = MockStorer::new();
+        let due = store.all_due(100);
+        assert!(due.is_empty());
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_get_missing_card_unwrap_should_panic() {
+        let store = MockStorer::new();
+        let _ = store.get("missing").unwrap();
+    }
+
+    #[test]
+    fn test_get_none_and_result_err() {
+        let store = MockStorer::new();
+        assert!(store.get("missing").is_none());
+        let res: Result<CardState, &str> = Err("fail");
+        assert!(res.is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_all_due_empty_index_panic() {
+        let store = MockStorer::new();
+        let due = store.all_due(100);
+        let _ = due[0]; // should panic
+    }
+}
+</file>
+
+<file path="src/store/memory_store.rs">
+use super::card_store::CardStore;
+use crate::{CardState, EpochDays};
+use std::collections::HashMap;
+
+/// Simple in-memory store (non-persistent). Handy for tests and as a cache.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MemoryStore {
+    map: HashMap<String, CardState>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+        }
+    }
+}
+
+impl Default for MemoryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CardStore for MemoryStore {
+    fn get(&self, id: &str) -> Option<CardState> {
+        self.map.get(id).cloned()
+    }
+    fn upsert(&mut self, card: CardState) {
+        self.map.insert(card.id.clone(), card);
+    }
+    fn all_due(&self, today_day: EpochDays) -> Vec<CardState> {
+        self.map
+            .values()
+            .filter(|c| !c.suspended && c.due_day <= today_day)
+            .cloned()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CardState;
+
+    fn make_card(id: &str, due_day: EpochDays, suspended: bool) -> CardState {
+        let mut card = CardState::new(id.into(), due_day);
+        card.suspended = suspended;
+        card
+    }
+
+    #[test]
+    fn test_new_and_default_are_equivalent() {
+        let store1 = MemoryStore::new();
+        let store2 = MemoryStore::default();
+        assert_eq!(store1.map.len(), 0);
+        assert_eq!(store2.map.len(), 0);
+    }
+
+    #[test]
+    fn test_upsert_and_get() {
+        let mut store = MemoryStore::new();
+        let card = make_card("a", 10, false);
+        store.upsert(card.clone());
+        assert_eq!(store.get("a"), Some(card));
+        assert_eq!(store.get("missing"), None);
+    }
+
+    #[test]
+    fn test_upsert_overwrites_existing() {
+        let mut store = MemoryStore::new();
+        let mut card = make_card("x", 1, false);
+        store.upsert(card.clone());
+        card.due_day = 99;
+        store.upsert(card.clone());
+        assert_eq!(store.get("x").unwrap().due_day, 99);
+    }
+
+    #[test]
+    fn test_all_due_returns_due_and_not_suspended() {
+        let mut store = MemoryStore::new();
+        let card1 = make_card("a", 5, false);
+        let card2 = make_card("b", 10, false);
+        let card3 = make_card("c", 15, false);
+        let card4 = make_card("d", 10, true); // suspended
+        store.upsert(card1.clone());
+        store.upsert(card2.clone());
+        store.upsert(card3.clone());
+        store.upsert(card4.clone());
+        let due = store.all_due(10);
+        let ids: Vec<_> = due.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.contains(&"a"));
+        assert!(ids.contains(&"b"));
+        assert!(!ids.contains(&"c"));
+        assert!(!ids.contains(&"d"));
+    }
+
+    #[test]
+    fn test_all_due_empty() {
+        let store = MemoryStore::new();
+        let due = store.all_due(100);
+        assert!(due.is_empty());
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_get_missing_card_unwrap_should_panic() {
+        let store = MemoryStore::new();
+        let _ = store.get("missing").unwrap();
+    }
+
+    #[test]
+    fn test_get_none_and_result_err() {
+        let store = MemoryStore::new();
+        assert!(store.get("missing").is_none());
+        let res: Result<CardState, &str> = Err("fail");
+        assert!(res.is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_all_due_empty_index_panic() {
+        let store = MemoryStore::new();
+        let due = store.all_due(100);
+        let _ = due[0]; // should panic
+    }
+}
+</file>
+
+<file path="src/store/mod.rs">
+pub mod card_store;
+pub mod memory_store;
+
+pub use card_store::CardStore;
+pub use memory_store::MemoryStore;
+</file>
+
+<file path="src/types/card_state.rs">
+use crate::EpochDays;
+
+/// In-memory representation of a card's scheduling state.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardState {
+    pub id: String,
+    /// Number of consecutive successful reviews (q >= 3).
+    pub reps: EpochDays,
+    /// Days between now and next review.
+    pub interval_days: EpochDays,
+    /// Ease factor (EF) as per SM-2, min 1.3.
+    pub ease_factor: f64,
+    /// Due day (epoch days).
+    pub due_day: EpochDays,
+    /// Number of lapses (q < 3) historically observed.
+    pub lapses: u32,
+    /// Whether the card is suspended (won't be scheduled).
+    pub suspended: bool,
+}
+
+impl CardState {
+    pub fn new(id: String, today_day: EpochDays) -> Self {
+        Self {
+            id,
+            reps: 0,
+            interval_days: 0,
+            ease_factor: 2.5,
+            due_day: today_day,
+            lapses: 0,
+            suspended: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_card_state_new() {
+        let card = CardState::new("test_card".into(), 20_000);
+        assert_eq!(card.id, "test_card");
+    }
+
+    #[test]
+    fn test_card_state_creation() {
+        let card = CardState::new("test_card".into(), 20_000);
+        assert_eq!(card.id, "test_card");
+        assert_eq!(card.due_day, 20_000);
+    }
+
+    #[test]
+    fn test_card_state_default_values() {
+        let card = CardState::new("test_card".into(), 20_000);
+        assert_eq!(card.reps, 0);
+        assert_eq!(card.interval_days, 0);
+        assert_eq!(card.ease_factor, 2.5);
+        assert_eq!(card.lapses, 0);
+        assert!(!card.suspended);
+    }
+
+    #[test]
+    fn test_card_state_custom_values() {
+        let mut card = CardState::new("test_card".into(), 20_000);
+        card.reps = 5;
+        card.interval_days = 10;
+        card.ease_factor = 2.0;
+        card.lapses = 1;
+        card.suspended = true;
+
+        assert_eq!(card.reps, 5);
+        assert_eq!(card.interval_days, 10);
+        assert_eq!(card.ease_factor, 2.0);
+        assert_eq!(card.lapses, 1);
+        assert!(card.suspended);
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_card_state_new_none_unwrap_should_panic() {
+        let opt: Option<CardState> = None;
+        let _ = opt.unwrap();
+    }
+
+    #[test]
+    fn test_card_state_new_none_and_result_err() {
+        let opt: Option<CardState> = None;
+        assert!(opt.is_none());
+        let res: Result<CardState, &str> = Err("fail");
+        assert!(res.is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_card_state_vec_empty_index_panic() {
+        let empty: Vec<CardState> = vec![];
+        let _ = empty[0]; // should panic
+    }
+}
+</file>
+
+<file path="src/types/epoch_days.rs">
+pub type EpochDays = u32;
+</file>
+
+<file path="src/types/mod.rs">
+pub mod card_state;
+pub mod epoch_days;
+pub mod quality;
+pub mod review_input;
+
+pub use card_state::CardState;
+pub use epoch_days::EpochDays;
+pub use quality::Quality;
+pub use review_input::ReviewInput;
+</file>
+
+<file path="src/types/quality.rs">
+/// Quality score following SuperMemo conventions (0..=5).
+///
+/// * 0–2 are considered a lapse (failure to recall)
+/// * 3 = Hard, 4 = Good, 5 = Easy
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    /// Complete blackout; total failure
+    Q0 = 0,
+    /// Incorrect; remembered something after seeing the answer
+    Q1 = 1,
+    /// Incorrect; but the answer felt familiar
+    Q2 = 2,
+    /// Correct with serious difficulty
+    Q3 = 3,
+    /// Correct with reasonable effort
+    Q4 = 4,
+    /// Perfect response
+    Q5 = 5,
+}
+
+impl Quality {
+    /// Clamp a raw integer (e.g., from UI) into [0,5].
+    pub fn from_u8_clamped(v: u8) -> Self {
+        match v.min(5) {
+            0 => Quality::Q0,
+            1 => Quality::Q1,
+            2 => Quality::Q2,
+            3 => Quality::Q3,
+            4 => Quality::Q4,
+            _ => Quality::Q5,
+        }
+    }
+
+    /// Convert to raw UI quality value (0..=5).
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// Whether this quality is considered a lapse (0, 1, or 2).
+    pub fn is_lapsed(self) -> bool {
+        (self as u8) < 3
+    }
+
+    pub fn is_not_lapsed(self) -> bool {
+        !self.is_lapsed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_quality_clamping() {
+        assert_eq!(Quality::from_u8_clamped(0), Quality::Q0);
+        assert_eq!(Quality::from_u8_clamped(1), Quality::Q1);
+        assert_eq!(Quality::from_u8_clamped(2), Quality::Q2);
+        assert_eq!(Quality::from_u8_clamped(3), Quality::Q3);
+        assert_eq!(Quality::from_u8_clamped(4), Quality::Q4);
+        assert_eq!(Quality::from_u8_clamped(5), Quality::Q5);
+    }
+
+    #[test]
+    fn test_quality_as_u8() {
+        assert_eq!(Quality::Q0.as_u8(), 0);
+        assert_eq!(Quality::Q1.as_u8(), 1);
+        assert_eq!(Quality::Q2.as_u8(), 2);
+        assert_eq!(Quality::Q3.as_u8(), 3);
+        assert_eq!(Quality::Q4.as_u8(), 4);
+        assert_eq!(Quality::Q5.as_u8(), 5);
+    }
+
+    #[test]
+    fn test_is_lapsed() {
+        assert!(Quality::Q0.is_lapsed());
+        assert!(Quality::Q1.is_lapsed());
+        assert!(Quality::Q2.is_lapsed());
+        assert!(!Quality::Q3.is_lapsed());
+        assert!(!Quality::Q4.is_lapsed());
+        assert!(!Quality::Q5.is_lapsed());
+    }
+
+    #[test]
+    fn test_is_not_lapsed() {
+        assert!(!Quality::Q0.is_not_lapsed());
+        assert!(!Quality::Q1.is_not_lapsed());
+        assert!(!Quality::Q2.is_not_lapsed());
+        assert!(Quality::Q3.is_not_lapsed());
+        assert!(Quality::Q4.is_not_lapsed());
+        assert!(Quality::Q5.is_not_lapsed());
+    }
+
+    #[test]
+    fn test_clamping_below_and_above_bounds() {
+        // Below lower bound
+        assert_eq!(Quality::from_u8_clamped(u8::MIN), Quality::Q0);
+        // Above upper bound
+        assert_eq!(Quality::from_u8_clamped(100), Quality::Q5);
+        assert_eq!(Quality::from_u8_clamped(255), Quality::Q5);
+    }
+
+    #[test]
+    fn test_as_u8_for_all_variants() {
+        for i in 0..=5 {
+            let q = Quality::from_u8_clamped(i);
+            assert_eq!(q.as_u8(), i);
+        }
+    }
+
+    #[test]
+    fn test_is_lapsed_and_is_not_lapsed_consistency() {
+        for i in 0..=5 {
+            let q = Quality::from_u8_clamped(i);
+            assert_eq!(q.is_lapsed(), !q.is_not_lapsed());
+        }
+    }
+
+    #[test]
+    fn test_edge_cases_for_is_lapsed() {
+        // Test at the boundary
+        assert!(Quality::Q2.is_lapsed());
+        assert!(!Quality::Q3.is_lapsed());
+    }
+
+    #[test]
+    fn test_equality_and_debug() {
+        assert_eq!(Quality::Q0, Quality::Q0);
+        assert_ne!(Quality::Q0, Quality::Q1);
+        let _ = format!("{:?}", Quality::Q5);
+    }
+
+    #[test]
+    fn test_all_variants_are_covered() {
+        let all = [
+            Quality::Q0,
+            Quality::Q1,
+            Quality::Q2,
+            Quality::Q3,
+            Quality::Q4,
+            Quality::Q5,
+        ];
+        for (i, q) in all.iter().enumerate() {
+            assert_eq!(q.as_u8(), i as u8);
+        }
+    }
+
+    #[test]
+    fn test_invalid_clamping_panics_on_unchecked_conversion() {
+        // This is not possible with from_u8_clamped, but let's simulate a direct transmute (unsafe)
+        // and check that invalid values are not valid Quality variants
+        use std::mem::transmute;
+        let invalid: u8 = 42;
+        let q: Quality = unsafe { transmute(invalid % 6) }; // only 0..=5 are valid
+        assert!(matches!(
+            q,
+            Quality::Q0 | Quality::Q1 | Quality::Q2 | Quality::Q3 | Quality::Q4 | Quality::Q5
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_unwrap_none_should_panic() {
+        let opt: Option<Quality> = None;
+        opt.unwrap();
+    }
+
+    #[test]
+    #[allow(clippy::unnecessary_literal_unwrap)]
+    fn test_option_and_result_edge_cases() {
+        let some_q = Some(Quality::Q3);
+        let none_q: Option<Quality> = None;
+        assert_eq!(some_q.unwrap(), Quality::Q3);
+        assert!(none_q.is_none());
+        let ok: Result<Quality, &str> = Ok(Quality::Q2);
+        let err: Result<Quality, &str> = Err("fail");
+        assert_eq!(ok.unwrap(), Quality::Q2);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_null_equivalent_behavior() {
+        // Rust does not have null, but Option::None is equivalent
+        let maybe: Option<Quality> = None;
+        assert!(maybe.is_none());
+    }
+
+    #[test]
+    #[should_panic]
+    #[allow(clippy::out_of_bounds_indexing)]
+    #[allow(unconditional_panic)]
+    fn test_panic_on_invalid_indexing() {
+        let arr = [Quality::Q0, Quality::Q1, Quality::Q2];
+        let _ = arr[10]; // out of bounds
+    }
+}
+</file>
+
+<file path="src/types/review_input.rs">
+use crate::EpochDays;
+
+pub struct ReviewInput {
+    pub quality: u8,
+    pub today_day: EpochDays,
+    pub elapsed_days: Option<EpochDays>,
+    pub response_time_ms: Option<u32>,
+}
+</file>
+
+<file path="src/lib.rs">
+//! srs_core: a dependency-free, SOLID Rust core for spaced-repetition scheduling.
+//!
+//! This crate implements a clean set of interfaces plus a correct SM-2 scheduler
+//! (the classic algorithm historically used by Anki). It's designed so you can
+//! later swap in an FSRS implementation behind the same trait without touching
+//! callers.
+//!
+//! The goal is to be embeddable in a serverless API (e.g., AWS Lambda via
+//! `cargo-lambda`) *or* run locally in a CLI. This crate itself has **no
+//! external dependencies**, which allows us to compile and test in restricted
+//! environments and keep a tiny attack surface.
+//!
+//! # Design
+//! - `Scheduler` trait models the scheduling policy boundary (DIP).
+//! - `Sm2Scheduler` is a concrete policy implementing the SM-2 algorithm.
+//! - `CardStore` abstracts persistence. We ship `MemoryStore` for tests.
+//! - `Command` models use-cases (review, reschedule, suspend) so the API or CLI
+//!   can be thin and stable.
+//!
+//! # Time representation
+//! We avoid time crates. All dates are integer **days since Unix epoch**.
+
+pub mod types;
+pub use types::{CardState, EpochDays, Quality};
+
+pub mod scheduler;
+pub use scheduler::{CardReviewScheduler, Sm2Config, Sm2Scheduler};
+
+pub mod store;
+pub use store::{CardStore, MemoryStore};
+
+pub mod commands;
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        scheduler::{CardReviewScheduler, Sm2Config, Sm2Scheduler},
+        types::{CardState, Quality},
+    };
+
+    #[test]
+    fn sm2_good_good_good_intervals() {
+        let sched = Sm2Scheduler::new(Sm2Config::default());
+        let today = 20_000;
+        let c0 = CardState::new("a".into(), today);
+        let c1 = sched.review_quality(&c0, Quality::Q4, today);
+        assert_eq!(c1.reps, 1);
+        assert_eq!(c1.interval_days, 1);
+        assert_eq!(c1.due_day, today + 1);
+        assert!((c1.ease_factor - 2.5).abs() < 1e-9);
+
+        let day2 = today + 1;
+        let c2 = sched.review_quality(&c1, Quality::Q4, day2);
+        assert_eq!(c2.reps, 2);
+        assert_eq!(c2.interval_days, 6);
+        assert_eq!(c2.due_day, day2 + 6);
+        assert!((c2.ease_factor - 2.5).abs() < 1e-9);
+
+        let day8 = day2 + 6;
+        let c3 = sched.review_quality(&c2, Quality::Q4, day8);
+        assert_eq!(c3.reps, 3);
+        assert_eq!(c3.interval_days, (6.0_f64 * 2.5_f64).round() as u32);
+        assert_eq!(c3.due_day, day8 + c3.interval_days);
+        assert!((c3.ease_factor - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sm2_lapse_resets_reps_and_sets_interval_one() {
+        let sched = Sm2Scheduler::new(Sm2Config::default());
+        let today = 20_000;
+        let mut c = CardState::new("b".into(), today);
+        // Pretend it already had some history
+        c.reps = 5;
+        c.interval_days = 30;
+        c.ease_factor = 2.6;
+        let next = sched.review(&c, 2, today); // Q2, lapse
+        assert_eq!(next.reps, 0);
+        assert_eq!(next.interval_days, 1);
+        assert_eq!(next.due_day, today + 1);
+        assert_eq!(next.lapses, c.lapses + 1);
+        assert!(next.ease_factor >= 1.3);
+    }
+
+    #[test]
+    fn reschedule_command_sets_due() {
+        use super::commands::{execute, Command, CommandResult};
+        use super::store::{CardStore, MemoryStore};
+        let sched = Sm2Scheduler::new(Sm2Config::default());
+        let today = 20_000;
+        let c = CardState::new("c".into(), today);
+        let mut store = MemoryStore::new();
+        store.upsert(c);
+        match execute(
+            &sched,
+            &mut store,
+            Command::Reschedule {
+                id: "c".into(),
+                new_interval_days: 10,
+                today_day: today,
+            },
+        ) {
+            CommandResult::Card(updated) => {
+                assert_eq!(updated.interval_days, 10);
+                assert_eq!(updated.due_day, today + 10);
+            }
+            _ => panic!("unexpected result"),
+        }
+    }
+}
+</file>
+
+<file path=".gitignore">
+/target
+</file>
+
+<file path="Cargo.toml">
+[package]
+name = "best-chess-test-rs"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "best_chess_test"
+path = "src/lib.rs"
+
+[features]
+serde = ["dep:serde", "dep:serde_json"]
+lambda = []
+fsrs = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+</file>
+
+</files>
